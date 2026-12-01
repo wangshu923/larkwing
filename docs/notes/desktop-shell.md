@@ -82,3 +82,25 @@
 
 - **为什么要**:Vue **不把** render / watcher / 生命周期里抛的真实 Error 交给 `console.error`,只发一条 warn —— 于是 i18n 文案里混进字面 `{ } @ |` 这类语法字符时,症状只表现为「某个 tab 点了切不过去」(render 抛错、Vue 保留旧 DOM),翻 console 看不见根因。正式版 WebView 更没有 devtools,不落盘等于没发生。
 - **落法**:`main.ts` 里 dev 走 `console.error`(看得见栈)、app 内经新命令 `frontend_log` 落进 `larkwing.log`(`tracing::warn!("[前端异常] …")`)。**与播放层的 `media_log` 分家是有意的**:那条是 info 流水、前缀「[前端播放]」,这条是异常、warn 级,真机翻日志一眼分得开(两处注释互相指路)。**刻意不弹 toast**:走到这儿渲染已经坏了,别再指望 UI 组件把话说出来。
+
+## 藏托盘后 GPU 仍满帧合成:hide 没碰 WebView2 控制器(2026-12-01)
+
+> 来源:用户报「Win + 3060,没开窗口时 GPU『3D』占用能到 30%」。规则句在 AGENT §8.1「藏起来了 GPU 还在画」条。
+
+- **病**:主窗关到托盘(或 `--autostart` 静默起)后,任务管理器里 GPU「3D」引擎仍高位;窗口越大 / 显示器刷新率越高越明显。前端侧上一轮(`useRafLoop`)只停了 RAF 循环,**CSS @keyframes 不在它管辖内**(背景扫描带 9s 无限、宠物呼吸、各处 LED、悬浮窗打盹呼吸…),藏起来的透明窗里这些动画照样让合成器按刷新率出帧。
+- **更深一层的根因(这次修的是它)**:Tauri 的 `Window::hide()` 只走 tao 的 `set_visible(false)` → `ShowWindow(SW_HIDE)`,**从不碰 WebView2 的 `ICoreWebView2Controller::IsVisible`**。wry 只在创建窗口时按 attributes 设一次(`webview2/mod.rs` 的 `controller.SetIsVisible(attributes.visible)`),以及它自己的 `webview.set_visible()` 里设 —— 而 `WebviewWindow::hide()` 走的是 window 那条,控制器一直报「可见」→ 渲染器继续满帧合成;主窗是 `transparent:true`,Chromium 的遮挡检测对透明窗失效(透明窗永不算「被挡」),连「藏起来就节流」的兜底也没有。同一个坑在社区有实锤:nextai-translator v0.6.19 只停 React 侧 CSS 动画后 Win 上闲置 CPU 仍 ~38%,v0.6.20 改为 hide 时显式挂起 WebView2 控制器(SetIsVisible)才下去([release note](https://github.com/nextai-translator/nextai-translator/releases/tag/v0.6.20))。
+- **修(两道人手)**:
+  1. **壳层**:新 `src-tauri/src/webview_vis.rs`(整块 `#[cfg(windows)]`,与 `winmax.rs` 同一个 WndProc subclass 套路)给 `main` / `float` 挂 `WM_SHOWWINDOW`:`wParam = 0`(正在隐藏)→ `with_webview` 里 `controller.SetIsVisible(false)`;非 0 → `true`。挂在窗口消息上而**不是**逐个 hide/show 调用点,是为了兜住所有路径(✕ 藏托盘 / 托盘唤出 / 自启静默藏窗 / 悬浮窗让位与重开 / 以后新加的窗操作)。`with_webview` 是向事件循环投递消息、异步执行 —— 窗口过程里不做同步等待,不会死锁。
+  2. **前端兜底**:`usePageVisible` 在每次可见性翻转时给**主窗**的 `<html>` 挂/摘 `lw-hidden`(悬浮窗刻意不挂:它的 show/hide 不经过 `lw:win-visible`,`visible` 在透明窗上可能卡 false,类留在 `<html>` 上会把打盹呼吸冻住;它藏起来时由壳层控制器挂起兜底);`style.css` 里 `html.lw-hidden * (含 ::before/::after) { animation-play-state: paused !important }`。即便哪天壳层那条失效(或只最小化没藏窗),CSS 动画也不会在不可见窗里空转。
+- **验法(只能 Windows 真机,Mac 编译不到这块)**:① 开主窗 → ✕ 藏托盘 → 任务管理器 GPU「3D」应回落到 ~0(对照:改前 30%);② 再经托盘/悬浮窗唤出 → 内容正常、动画在动,无白屏或一两帧空洞;③ `--autostart` 冷启(静默藏窗)同样 GPU ≈0,之后打开主窗动画不冻;④ 悬浮窗开关一次(让位/重开)后头像与待机轮播正常。⚠️ 若唤出时看到闪一下空窗,说明「显示后再挂控制器可见」滞后了一拍 —— 待真机看,必要时改成 show 前预置 `SetIsVisible(true)`。
+- **残留(若仍有占用)**:悬浮窗胶囊是**常显**的,打盹呼吸动画(`.orb.dozing img`)是无限 @keyframes → 只要它在屏上就一直有合成帧;这不是「没开窗口」那档的 30%,但若真机量出来仍偏高,下一步是把打盹呼吸从 60fps 合成动画降成低频驱动。另:主窗**最小化**(不是 hide)未挂控制器挂起,只靠 CSS 冻动画兜着。
+
+## 常显胶囊的打盹呼吸改低频驱动(2026-12-01,同日 GPU 批补)
+
+> 来源:上一节末尾「残留」点名的下一步,用户拍板「这个也做了吧」。规则句在 AGENT §8.1 同一条(末句)。
+
+- **病**:悬浮窗胶囊是常显的,而打盹(`behavior === 'sleep'`,闲置 3 分钟后成立)时它上面挂着两条**无限 CSS 动画**:头像 `orb-doze` 2.6s 缩放呼吸 + Zzz 角标三个 `.z` 的 `prop-blink` 闪烁。两条都按显示器刷新率出帧 → 只要胶囊在屏上,桌面合成器就一直被叫醒;主窗藏起来后这就是残余占用的主要来源。
+- **修(只动胶囊,主窗桌宠不动)**:
+  1. **呼吸改脚本低频驱动**:`FloatWindow` 里 125ms(8fps)定时器按 2.6s 周期算 `scale(0.94–1.0)` 写 img 的内联 transform;`orbClass` 不再是 `dozing` 就 `clearInterval` 并把 transform 清掉 —— 不打盹时零定时器、零合成帧。用定时器而不是 rAF,就是为了不把 `BeginFrame` 一直叫醒(哪怕 8fps 的 rAF 也在每 vsync 排一次回调)。
+  2. **Zzz 静态**:`.orb.dozing .orb-badge :deep(.z) { animation: none }` —— 打盹是常驻状态,角标不需要一直闪;`prop-blink` 原动效仍留在主窗桌宠身上(那边只在窗口可见时才动)。
+- **判定口径**:呼吸本身是 2.6s 的慢缩放,8fps 采样肉眼无差;要改更省就调 `DOZE_TICK_MS`,要更顺就调小 —— 但别回到 CSS 无限动画(那等于把刷新率写死进闲置功耗)。真机验:胶囊打盹时 GPU「3D」应≈0(留 30s 看),肉眼看呼吸仍在、不跳步;听/想/说时呼吸停、辉光环正常。

@@ -12,9 +12,25 @@
 //   ③ OS 真相直采(focus / pointerdown)—— 收得到输入的窗口必然可见;兜住一切没发②的 show 路。
 // 另在加载时异步查一次窗口真实可见性(OS 真相),纠正开机自启静默藏窗(--autostart)的初值。
 import { ref } from 'vue'
-import { isTauri, onWinVisible, win } from '../lib/backend'
+import { isTauri, onWinVisible, win, windowLabel } from '../lib/backend'
 
 const visible = ref(typeof document === 'undefined' ? true : !document.hidden)
+
+// 「这个页面现在不该动」的样式钩子:CSS 动画不归 useRafLoop 管(它只 cancel RAF),
+// 藏托盘 / 最小化时满屏的 @keyframes(扫描带、呼吸、LED…)照样让合成器按刷新率出帧 ——
+// 透明窗还让 Chromium 的遮挡检测失效,于是「窗口藏起来了 GPU 还在画」(Windows 实测 GPU「3D」
+// 可到 30%)。html.lw-hidden 在 style.css 里把整棵树的 animation-play-state 冻住;
+// 壳层另有一道 WebView2 控制器挂起(src-tauri/src/webview_vis.rs)兜底。
+//
+// 只在主窗挂:悬浮窗的 show/hide 不走壳层 emit(没有 lw:win-visible),它的 visible 在
+// 透明窗上可能卡 false;类一旦留在 <html> 上会把打盹呼吸也冻住。悬浮窗藏起来时由壳层
+// 控制器挂起兜底,本来就不靠这道;主窗三路信号齐全(visibilitychange / 壳层 / OS 直采)。
+const freezeAnimations = windowLabel() !== 'float'
+const reflect = (v: boolean) => {
+  if (!freezeAnimations || typeof document === 'undefined') return
+  document.documentElement.classList.toggle('lw-hidden', !v)
+}
+reflect(visible.value)
 
 // 收到过权威可见性信号(visibilitychange / 壳层 lw:win-visible)后,异步初值查询不再覆盖它 ——
 // 否则慢一拍 resolve 的 isHidden() 会把已生效的 show 信号冲回旧值(自启 hidden→show 竞态)。
@@ -30,6 +46,7 @@ export function onRevive(cb: () => void): () => void {
 const apply = (v: boolean) => {
   settled = true
   visible.value = v
+  reflect(v)
   if (v) reviveCbs.forEach((cb) => cb())
 }
 
@@ -50,7 +67,11 @@ if (typeof window !== 'undefined') {
 }
 // 初值兜底:透明窗在自启静默藏窗时 document.hidden 可能仍报 false → 查 OS 真相纠正。
 // 仅在还没收到权威事件时采用(settled 守卫),防 stale 覆盖已到达的 show/hide 信号。
-if (isTauri()) void win.isHidden().then((h) => { if (!settled) visible.value = !h })
+if (isTauri()) void win.isHidden().then((h) => {
+  if (settled) return
+  visible.value = !h
+  reflect(!h)
+})
 
 /** 返回全局可见性 ref(单例;隐藏 = false)。 */
 export function usePageVisible() {

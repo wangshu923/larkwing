@@ -181,6 +181,39 @@ watch(behavior, (nb) => {
   }
 })
 
+// 打盹呼吸:低频驱动(8fps 定时器改 transform),不再用 CSS 无限动画。
+// 胶囊是常显的 —— 一条 60fps 的 transform 动画会让桌面合成器一直按刷新率重复合成,
+// 「没开窗口」时的闲置 GPU 就有它一份(§8.1「藏起来了 GPU 还在画」)。呼吸本身是 2.6s 的
+// 慢缩放,8fps 肉眼无差,合成帧却少一个数量级;不打盹时定时器完全不跑。
+const DOZE_TICK_MS = 125 // 8fps
+const DOZE_CYCLE_MS = 2600 // 与原先 orb-doze 的 2.6s 周期一致
+let dozeTimer = 0
+let dozeElapsed = 0
+function stopDoze() {
+  if (dozeTimer) {
+    window.clearInterval(dozeTimer)
+    dozeTimer = 0
+  }
+  // 清掉内联 transform(img 没有别的 transform 在用;celebrate/dazed 的 WAAPI 优先级更高,不打架)
+  orbImg.value?.style.removeProperty('transform')
+}
+// orbClass 变成 dozing = 真在打盹(听/想/说时它会让位),只在此时跑定时器
+watch(
+  () => orbClass.value === 'dozing',
+  (on) => {
+    stopDoze()
+    if (!on) return
+    dozeElapsed = 0
+    dozeTimer = window.setInterval(() => {
+      dozeElapsed = (dozeElapsed + DOZE_TICK_MS) % DOZE_CYCLE_MS
+      const s = 0.97 + 0.03 * Math.cos((dozeElapsed / DOZE_CYCLE_MS) * Math.PI * 2) // 1 → 0.94 → 1
+      orbImg.value?.style.setProperty('transform', `scale(${s.toFixed(3)})`)
+    }, DOZE_TICK_MS)
+  },
+  { immediate: true },
+)
+onUnmounted(stopDoze)
+
 // 聆听波形:单个 level 标量 × 固定形状 → 一条随声音起伏的波(胶囊条 + 面板共用)。
 const WAVE_SHAPE = [0.5, 1, 0.65, 0.9, 0.45]
 const waveBars = computed(() => WAVE_SHAPE.map((s) => Math.round(3 + s * (0.2 + level.value * 0.8) * 12)))
@@ -489,12 +522,12 @@ onUnmounted(() => stopMoved())
   border: 1px solid var(--f-line);
   pointer-events: none;
 }
-/* 打盹(行为层):头像变暗 + 缓慢呼吸;辉光环让位(耳朵也耷拉了),Zzz 角标交代状态 */
-.orb.dozing img { opacity: 0.55; animation: orb-doze 2.6s ease-in-out infinite; }
-@keyframes orb-doze {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(0.94); }
-}
+/* 打盹(行为层):头像变暗;呼吸由脚本低频驱动(见 script 的 DOZE_TICK_MS),不用 CSS 无限动画。
+   辉光环让位(耳朵也耷拉了),Zzz 角标交代状态。 */
+.orb.dozing img { opacity: 0.55; }
+/* 打盹时 Zzz 角标不再闪烁:无限 opacity 动画 = 又一条常驻 60fps 合成帧,打盹是常驻状态,
+   角标静态即可(Zzz 原动效仍在主窗桌宠身上保留)。 */
+.orb.dozing .orb-badge :deep(.z) { animation: none; opacity: 0.7; }
 /* 完工庆祝星星:orb 中心放射即收(主窗桌宠同款语汇,缩小号) */
 .orb-star {
   position: absolute;

@@ -329,3 +329,15 @@ input, textarea, [contenteditable="true"] {
  * §4.11 用户拍板 2026-09-16);两档都补一圈黑描边提对比(老人看字幕比看按钮更费眼)。位置不归 ::cue 管,另议。 */
 video::cue { text-shadow: 0 0 2px #000, 0 0 2px #000, 0 1px 3px #000; }
 :root[data-text-scale="large"] video::cue { font-size: 7.5vh; }
+
+/* —— 页面不可见(藏托盘 / 最小化)时冻住**所有** CSS 动画 ——
+ * RAF 循环由 useRafLoop 管(不可见即 cancel);但背景扫描带、宠物呼吸、LED 这类
+ * @keyframes 不归它管,窗口藏起来后仍按刷新率出帧 —— 透明窗又让 Chromium 的遮挡检测
+ * 失效(透明窗永不算「被挡」),于是「没开窗口 GPU 还在画」(Windows 实测 GPU「3D」可到 30%)。
+ * 钩子由 usePageVisible 挂/摘(<html class="lw-hidden">);壳层另有 WebView2 控制器挂起
+ * (src-tauri/src/webview_vis.rs),两道一起兜。 */
+html.lw-hidden *,
+html.lw-hidden *::before,
+html.lw-hidden *::after {
+  animation-play-state: paused !important;
+}

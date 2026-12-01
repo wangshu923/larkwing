@@ -6,6 +6,9 @@ mod commands;
 mod fullscreen;
 #[cfg(windows)]
 mod winmax;
+// 窗口藏起来时挂起 WebView2 渲染器(hide 只藏原生窗、控制器仍「可见」→ 满帧空烧 GPU)。
+#[cfg(windows)]
+mod webview_vis;
 mod logkeep;
 mod nativelog;
 mod updatecheck;
@@ -485,6 +488,18 @@ fn assemble(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     if let Ok(hwnd) = win.hwnd() {
       winmax::fix_maximize(hwnd.0 as isize);
+    }
+  }
+
+  // Windows:藏托盘只藏了原生窗,Tauri 不会去动 WebView2 控制器的 IsVisible → 渲染器照旧按
+  // 刷新率满帧合成(GPU「3D」可到 30%)。给主窗与悬浮窗挂 WM_SHOWWINDOW hook,按真实显隐
+  // 挂起/恢复渲染器(webview_vis.rs;只能 Windows 真机验 §8.1)。
+  #[cfg(windows)]
+  for label in ["main", "float"] {
+    if let Some(w) = app.get_webview_window(label) {
+      if let Ok(hwnd) = w.hwnd() {
+        webview_vis::hook(app.handle(), label, hwnd.0 as isize);
+      }
     }
   }
 
